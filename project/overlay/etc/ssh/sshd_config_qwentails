@@ -1,0 +1,23 @@
+Port 2222
+AddressFamily inet
+ListenAddress 127.0.0.1
+HostKey /run/qwentails/keys/ssh_host_ed25519_key
+PidFile /run/qwentails/sshd.pid
+AuthorizedKeysFile /run/qwentails/authorized_keys
+AllowUsers amnesia
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+UsePAM yes
+StrictModes yes
+PermitUserEnvironment no
+AllowAgentForwarding no
+AllowTcpForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no
+Subsystem sftp internal-sftp
+LogLevel VERBOSE

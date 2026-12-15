@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=QwenTails terminals and idle shutdown
+Exec=/usr/local/lib/qwentails-session
+OnlyShowIn=GNOME;
+X-GNOME-Autostart-enabled=true

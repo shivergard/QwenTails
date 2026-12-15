@@ -1,0 +1,49 @@
+# OS and editor noise
+.DS_Store
+Thumbs.db
+*~
+.*.swp
+.idea/
+.vscode/
+
+# Python bytecode (sources may generate this locally)
+__pycache__/
+*.py[cod]
+
+# Full materials tree (keep locally; ship via archive, not git)
+# ~1.2 GiB, 15k+ files
+/toolchains/
+# offline .deb cache
+/packages/*.deb
+/packages/*.deb.part
+# QEMU test artifacts (manifests live in project/validation/)
+/validation/
+
+# Huge vendored test fixture — not needed to rebuild
+/sources/gophpnik/vendor/github.com/lucasb-eyer/go-colorful/hsluv-snapshot-rev4.json
+
+# prepare_build_inputs.sh — large downloads and generated env
+/downloads/
+
+# Remaster workspace when the repo root is QWENTAILS_BUILD
+/iso/
+/root/
+/upper/
+/work/
+/merged/
+/logs/
+/build.lock
+/php53
+
+# Image build outputs
+/QwenTails-*.iso
+/QwenTails-*.img
+
+# llm.asm compile products (sources stay tracked)
+/sources/llm.asm/build/
+
+# Disposable expanded USB images for QEMU tests
+/validation/*.img
+
+# Partial HTTP downloads
+*.part

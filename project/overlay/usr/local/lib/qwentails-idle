@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+"""Use GNOME's input idle clock, not CPU activity or terminal output."""
+from gi.repository import Gio
+from pathlib import Path
+import subprocess
+import time
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+setting = Path.home() / '.config/qwentails/idle-seconds'
+last = None
+started = time.monotonic()
+warned = False
+was_blackout = False
+while True:
+    try:
+        blackout = Path('/run/qwentails-blackout/active').exists()
+        if blackout or was_blackout:
+            started = time.monotonic()
+            warned = False
+        was_blackout = blackout
+        seconds = int(setting.read_text()) if setting.exists() else 180
+        if seconds < 0: seconds = 180
+        if seconds != last:
+            started = time.monotonic(); warned = False; last = seconds
+        if seconds and not blackout:
+            value = bus.call_sync('org.gnome.Mutter.IdleMonitor',
+                '/org/gnome/Mutter/IdleMonitor/Core', 'org.gnome.Mutter.IdleMonitor',
+                'GetIdletime', None, None, Gio.DBusCallFlags.NONE, 5000, None)
+            idle = min(value.unpack()[0] / 1000, time.monotonic() - started)
+            if idle < max(0, seconds - 30): warned = False
+            if idle >= max(0, seconds - 30) and not warned:
+                subprocess.run(['notify-send', 'QwenTails idle shutdown',
+                    'Powering off in 30 seconds. Press a key or move the mouse to cancel.'], check=False)
+                warned = True
+            if idle >= seconds:
+                subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'poweroff'], check=True)
+                break
+    except Exception as error:
+        # If the desktop idle clock is unavailable, do not guess and shut down.
+        print(f'qwentails-idle: {error}', flush=True)
+    time.sleep(2)

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Keep the root interface narrow; no user-supplied commands or environment.
+set -eu
+case "${1:-on}" in
+  on|off|status) test "$#" -le 1 || { echo 'Usage: Blackout [on|off|status]' >&2; exit 2; } ;;
+  *) echo 'Usage: Blackout [on|off|status]' >&2; exit 2 ;;
+esac
+exec sudo -n /usr/local/lib/qwentails-blackout-control "${1:-on}"

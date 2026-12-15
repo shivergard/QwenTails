@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>php53 WebSocket echo</title>
+<h1>WebSocket echo</h1>
+<p id="status">Connecting…</p>
+<form id="send"><input id="message" value="Hello from the browser" aria-label="Message"><button>Send</button></form>
+<pre id="messages"></pre>
+<script>
+const status = document.getElementById('status');
+const messages = document.getElementById('messages');
+const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/echo.php`);
+socket.onopen = () => { status.textContent = 'Connected'; };
+socket.onmessage = e => { messages.textContent += e.data + '\n'; };
+socket.onerror = () => { status.textContent = 'Connection error'; };
+socket.onclose = () => { status.textContent = 'Disconnected'; };
+document.getElementById('send').onsubmit = e => {
+  e.preventDefault();
+  if (socket.readyState === WebSocket.OPEN) socket.send(document.getElementById('message').value);
+};
+</script>

@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+"""Real guest input/display checks; QMP supplies keys and a hotplug keyboard."""
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import signal
+import time
+
+assert 'qwentails.selftest' in Path('/proc/cmdline').read_text().split()
+user = ['runuser', '-u', 'amnesia', '--']
+display = '/usr/local/lib/qwentails-blackout-display'
+def run(args):
+    return subprocess.check_output(args, text=True, timeout=30).strip()
+fds = [os.open(p, os.O_RDONLY | os.O_NONBLOCK) for p in Path('/dev/input').glob('event*')]
+try:
+    assert run(user + ['Blackout', 'status']) == 'Blackout off'
+    bad = subprocess.run(user + ['Blackout', 'bogus'], capture_output=True)
+    assert bad.returncode != 0
+    # A killed daemon must release grabs and restore display output too.
+    run(user + ['Blackout'])
+    run(['systemctl', 'kill', '--signal=KILL', 'qwentails-blackout.service'])
+    for _ in range(50):
+        if not Path('/run/qwentails-blackout').exists(): break
+        time.sleep(.2)
+    assert not Path('/run/qwentails-blackout').exists()
+    assert run([display, 'get']) == '0'
+    run(user + ['Blackout', 'off'])
+    run(user + ['qwentails-timeout', '10'])
+    run(user + ['Blackout'])
+    run(user + ['Blackout', 'on'])  # Idempotent.
+    assert run(user + ['Blackout', 'status']) == 'Blackout on'
+    for fd in fds:
+        try:
+            while os.read(fd, 24 * 64): pass
+        except BlockingIOError: pass
+    before = set(Path('/dev/input').glob('event*'))
+    main_pid = run(['systemctl', 'show', '-p', 'MainPID', '--value', 'qwentails-blackout.service'])
+    workers = Path(f'/proc/{main_pid}/task/{main_pid}/children').read_text().split()
+    assert len(workers) == 1, workers
+    # Simulate a display worker stalled beyond the old five-second deadline.
+    # The input owner must keep grabbing newly connected keyboards regardless.
+    worker = int(workers[0])
+    os.kill(worker, signal.SIGSTOP)
+    print('QWENTAILS_BLACKOUT_READY', flush=True)
+    try:
+        time.sleep(8)
+        assert run(user + ['Blackout', 'status']) == 'Blackout on'
+    finally: os.kill(worker, signal.SIGCONT)
+    time.sleep(8)  # Total exceeds the deliberately short idle shutdown setting.
+    assert set(Path('/dev/input').glob('event*')) - before, 'QMP hotplug keyboard missing'
+    for fd in fds:
+        try:
+            events = os.read(fd, 24 * 64)
+        except BlockingIOError:
+            events = b''
+        assert not events, 'Local events leaked to a preexisting input reader'
+    grabbed = json.loads(Path('/run/qwentails-blackout/devices.json').read_text())
+    for name in grabbed:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            try: fcntl.ioctl(fd, 0x40044590, 1)
+            except OSError as error: assert error.errno == errno.EBUSY
+            else: raise AssertionError('Input device is not exclusively grabbed: ' + name)
+        finally: os.close(fd)
+    assert run([display, 'get']) == '3'
+    inhibitors = run(['systemd-inhibit', '--list', '--no-pager'])
+    assert 'Blackout-running-tasks' in inhibitors and 'sleep' in inhibitors
+    print('QWENTAILS_BLACKOUT_INPUT_PASS ' + json.dumps({'existing_readers_blocked': True,
+          'hotplug': True, 'display_power_mode': 3, 'idle_shutdown_paused': True,
+          'crash_restores_display': True, 'sleep_inhibited': True,
+          'stalled_display_worker_tolerated': True, 'devices': len(grabbed)}), flush=True)
+finally:
+    for fd in fds: os.close(fd)
+# Remain blacked out for application, SSH and (in network diagnostics) Tor tests.

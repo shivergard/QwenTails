@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=QwenTails Updates
+Comment=Show the update policy and future update location
+Exec=/usr/local/bin/qwentails-updates --gui
+Icon=system-software-update
+Terminal=false
+Categories=System;Tails;

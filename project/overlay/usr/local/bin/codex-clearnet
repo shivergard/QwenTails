@@ -1,0 +1,3 @@
+#!/bin/sh
+printf 'Codex clearnet mode: this process and its commands use your direct Internet connection.\n' >&2
+exec sudo -n /usr/local/lib/qwentails-codex-clearnet "$@"

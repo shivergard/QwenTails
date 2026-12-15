@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+"""Set this live session's desktop inactivity shutdown delay, in seconds (0=off)."""
+import argparse
+from pathlib import Path
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('seconds', type=int)
+a = p.parse_args()
+if a.seconds != 0 and not 10 <= a.seconds <= 86400:
+    p.error('use 0 to disable, or 10..86400 seconds')
+folder = Path.home() / '.config/qwentails'
+folder.mkdir(parents=True, exist_ok=True)
+temp = folder / 'idle-seconds.tmp'
+temp.write_text(str(a.seconds) + '\n')
+temp.replace(folder / 'idle-seconds')
+print('Idle shutdown disabled.' if not a.seconds else f'Power off after {a.seconds} seconds idle.')

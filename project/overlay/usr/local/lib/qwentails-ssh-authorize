@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+"""Replace SSH authorized public keys from stdin, without arbitrary root writes."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+os.umask(0o077)
+data = sys.stdin.buffer.read(65537)
+if len(data) > 65536: raise SystemExit('Public keys exceed 64 KiB')
+lines = data.decode('ascii').splitlines()
+allowed = ('ssh-ed25519 ', 'ssh-rsa ', 'ecdsa-sha2-nistp256 ', 'ecdsa-sha2-nistp384 ', 'ecdsa-sha2-nistp521 ')
+if not lines or any(not line.startswith(allowed) for line in lines):
+    raise SystemExit('Provide plain OpenSSH public keys, one per line, without options')
+with tempfile.NamedTemporaryFile(dir='/run/qwentails') as f:
+    f.write(data); f.flush()
+    subprocess.run(['ssh-keygen', '-l', '-f', f.name], stdout=subprocess.DEVNULL, check=True)
+for target, mode in [(Path('/run/qwentails/keys/authorized_keys'), 0o600),
+                     (Path('/run/qwentails/authorized_keys'), 0o644)]:
+    temp = target.with_name(target.name + '.new')
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    # sshd reads AuthorizedKeysFile with the login user's credentials. Its
+    # public copy must remain 0644 despite our private-file umask of 0077.
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, 'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
+    temp.replace(target)
+# A supplied public key replaces the generated login identity.
+for path in ('/run/qwentails/keys/client_ed25519', '/run/qwentails/keys/client_ed25519.pub', '/run/qwentails/ssh-client-key'):
+    Path(path).unlink(missing_ok=True)
+status = Path('/run/qwentails/identity.json')
+state = json.loads(status.read_text()); state['client_key'] = None
+status.write_text(json.dumps(state) + '\n')
+os.sync()
+print('SSH authorized public keys updated.')

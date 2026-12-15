@@ -1,0 +1,20 @@
+[Unit]
+Description=GoPHPnik local PHP website
+After=live-config.service
+
+[Service]
+Type=simple
+User=amnesia
+Group=amnesia
+Environment=GOPHPNIK_FUNCTION_DB=off
+WorkingDirectory=/var/www/gophp
+ExecStart=/usr/local/bin/php53 serve -addr 127.0.0.1:8080 -t /var/www/gophp
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/gophp
+
+[Install]
+WantedBy=multi-user.target

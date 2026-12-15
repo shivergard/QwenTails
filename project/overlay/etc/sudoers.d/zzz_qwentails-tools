@@ -1,0 +1,5 @@
+Defaults!/usr/local/lib/qwentails-codex-clearnet env_keep += "OPENAI_API_KEY"
+amnesia ALL=(root) NOPASSWD: /usr/local/lib/qwentails-codex-clearnet
+amnesia ALL=(root) NOPASSWD: /usr/local/lib/qwentails-ssh-authorize ""
+amnesia ALL=(root) NOPASSWD: /usr/local/lib/qwentails-release-usb ""
+amnesia ALL=(root) NOPASSWD: /usr/local/lib/qwentails-blackout-control on, /usr/local/lib/qwentails-blackout-control off, /usr/local/lib/qwentails-blackout-control status

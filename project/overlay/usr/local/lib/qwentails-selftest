@@ -1,0 +1,269 @@
+#!/usr/bin/python3
+"""Opt-in boot checks: enabled only by qwentails.selftest on the kernel line."""
+import json
+from pathlib import Path
+import subprocess
+import socket
+import time
+
+def run(args):
+    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    print(result.stdout, flush=True)
+    if result.returncode: raise RuntimeError(f'{args[0]} returned {result.returncode}')
+    return result.stdout
+
+print('QWENTAILS_SELFTEST_START', flush=True)
+try:
+    started = time.monotonic()
+    while not Path('/run/user/1000/qwentails-session.started').exists():
+        if time.monotonic() - started > 420: raise RuntimeError('terminal autostart not reached')
+        time.sleep(2)
+    print('QWENTAILS_SESSION_STARTED ' + str(time.monotonic()), flush=True)
+    no_qwen = 'qwentails.no-qwen' in Path('/proc/cmdline').read_text().split()
+    def check_no_qwen():
+        processes = subprocess.check_output(['ps', '-eo', 'args'], text=True)
+        assert '/usr/local/bin/qwen' not in processes and '/opt/qwentails/bin/asm-llm' not in processes
+        for maps in Path('/proc').glob('[0-9]*/maps'):
+            try: content = maps.read_text()
+            except FileNotFoundError: continue
+            assert 'qwen3-0.6b-q8.asmbin' not in content, str(maps)
+        assert Path('/usr/local/bin/qwen').is_file()
+        assert Path('/opt/qwentails/models/qwen3-0.6b-q8.asmbin').is_file()
+        assert 'toram' not in Path('/proc/cmdline').read_text().split()
+    for attempt in range(30):
+        running = subprocess.check_output(['ps', '-eo', 'args'], text=True)
+        if '/usr/local/bin/php53 repl' in running and (no_qwen or '/usr/local/bin/qwen' in running): break
+        time.sleep(1)
+    else: raise RuntimeError('terminal applications did not launch')
+    if no_qwen: check_no_qwen()
+    network_test = 'qwentails.network-test' in Path('/proc/cmdline').read_text().split()
+    ram_test = 'qwentails.ram-test' in Path('/proc/cmdline').read_text().split()
+    if network_test or ram_test:
+        run(['runuser', '-u', 'amnesia', '--', 'qwentails-timeout', '0'])
+    if ram_test:
+        devices = json.loads(run(['lsblk', '-J', '-d', '-o', 'NAME,SERIAL']))['blockdevices']
+        sticks = [d['name'] for d in devices if d.get('serial') == 'QWENTAILS_RAM_TEST']
+        assert len(sticks) == 1, 'RAM-removal diagnostics require the dedicated QEMU test USB'
+        stick = Path('/sys/class/block') / sticks[0]
+        run(['findmnt', '-r', '-n', '-o', 'SOURCE,FSTYPE,TARGET'])
+        for backing in Path('/sys/class/block').glob('loop*/loop/backing_file'):
+            print('QWENTAILS_LOOP_BACKING ' + backing.read_text().strip(), flush=True)
+        # A mounted data partition must block release even in RAM mode.
+        mount = Path('/run/qwentails/ram-test-mounted'); mount.mkdir(exist_ok=True)
+        run(['mount', '-o', 'ro', '/dev/' + sticks[0] + '1', str(mount)])
+        try:
+            refusal = subprocess.run(['runuser', '-u', 'amnesia', '--', 'qwentails-release-usb'],
+                                     text=True, capture_output=True, timeout=30)
+            assert refusal.returncode != 0 and 'disk filesystem is still mounted' in refusal.stderr, refusal.stderr
+        finally:
+            run(['umount', str(mount)])
+        print('QWENTAILS_RAM_MOUNTED_DISK_REFUSED', flush=True)
+        assert 'Safe to unplug' in run(['runuser', '-u', 'amnesia', '--', 'qwentails-release-usb'])
+        print('QWENTAILS_RAM_USB_RELEASE_READY', flush=True)
+        for attempt in range(90):
+            if not stick.exists(): break
+            time.sleep(1)
+        else: raise RuntimeError('Test harness did not disconnect the boot USB')
+        print('QWENTAILS_RAM_USB_DISCONNECTED', flush=True)
+    else:
+        refusal = subprocess.run(['runuser', '-u', 'amnesia', '--', 'qwentails-release-usb'],
+                                 text=True, capture_output=True, timeout=30)
+        assert refusal.returncode != 0 and 'Restart and select' in refusal.stderr
+        assert run(['systemctl', 'is-active', 'tails-shutdown-on-media-removal.service']).strip() == 'active'
+        print('QWENTAILS_NORMAL_USB_GUARD_PASS', flush=True)
+    # This helper refuses physical disks and runs only with a harness-provided
+    # fw_cfg marker plus the exact disposable test USB identity and capacity.
+    run(['/usr/local/lib/qwentails-test-persistence'])
+    policy = json.loads(run(['qwentails-updates', '--json']))
+    assert policy['future_update_site'] == 'https://qwntails.dosje.in'
+    assert policy['automatic_checks'] is False and policy['automatic_installation'] is False
+    for scope, names in [('user', ['tails-upgrade-frontend.service', 'tails-security-check.service']),
+                         ('system', ['apt-daily.timer', 'apt-daily.service', 'apt-daily-upgrade.timer', 'apt-daily-upgrade.service'])]:
+        for name in names:
+            assert (Path('/etc/systemd') / scope / name).readlink() == Path('/dev/null')
+    print('QWENTAILS_UPSTREAM_UPDATE_CHECKS_DISABLED_PASS', flush=True)
+    # Compile and execute with the installed SDKs, without downloading modules.
+    work = Path('/home/amnesia/qwentails-toolchain-test'); work.mkdir(exist_ok=True)
+    work.chmod(0o755)
+    (work / 'hello.go').write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("GO_OK")}\n')
+    (work / 'hello.rs').write_text('fn main(){println!("RUST_OK");}\n')
+    run(['chown', '-R', 'amnesia:amnesia', str(work)])
+    user = ['runuser', '-u', 'amnesia', '--']
+    blackout_test = network_test or ram_test
+    if blackout_test:
+        service_names = ['qwentails-sshd.service', 'qwentails-web.service', 'tor@default.service']
+        service_pids = {s: run(['systemctl', 'show', '-p', 'MainPID', '--value', s]).strip() for s in service_names}
+        # Stream markers directly so QMP can inject input during the test.
+        subprocess.run(['/usr/local/lib/qwentails-test-blackout'], check=True, timeout=90)
+    assert 'QWENTAILS_SCREEN_PASS' in run(user + ['/usr/local/lib/qwentails-test-screen'])
+    assert 'GO_OK' in run(user + ['env', 'GOTOOLCHAIN=local', 'GOPROXY=off', 'go', 'run', str(work / 'hello.go')])
+    run(user + ['rustc', str(work / 'hello.rs'), '-o', str(work / 'hello-rust')])
+    assert 'RUST_OK' in run(user + [str(work / 'hello-rust')])
+    run(user + ['cargo', 'new', '--vcs', 'none', str(work / 'cargo-hello')])
+    assert 'Hello, world!' in run(user + ['cargo', 'run', '--offline', '--manifest-path', str(work / 'cargo-hello/Cargo.toml')])
+    assert '0.153.4' in run(user + ['codex', '--version'])
+    assert 'CODEX_SANDBOX_OK' in run(user + ['codex', 'sandbox', '--permission-profile', ':read-only', '-C', str(work), '--', '/bin/echo', 'CODEX_SANDBOX_OK'])
+    run(['systemctl', 'is-active', 'qwentails-keys.service', 'qwentails-sshd.service'])
+    state = json.loads(Path('/run/qwentails/identity.json').read_text())
+    print('QWENTAILS_IDENTITY ' + json.dumps(state), flush=True)
+    public_key = Path('/run/qwentails/keys/ssh_host_ed25519_key.pub').read_text().split()
+    print('QWENTAILS_SSH_HOST_PUBLIC ' + ' '.join(public_key[:2]), flush=True)
+    assert Path('/run/qwentails/keys/ssh_host_ed25519_key').stat().st_mode & 0o777 == 0o600
+    # Pin the actual host key instead of disabling SSH host verification.
+    known = work / 'known_hosts'
+    known.write_text('[127.0.0.1]:2222 ' + ' '.join(public_key[:2]) + '\n')
+    ssh = ['ssh', '-i', '/run/qwentails/ssh-client-key', '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+           '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + str(known), '-o', 'ConnectTimeout=45']
+    assert 'QWENTAILS_SSH_OK1000' in run(user + ssh + ['-o', 'ProxyCommand=none', '-p', '2222', 'amnesia@127.0.0.1', 'printf QWENTAILS_SSH_OK; id -u'])
+    page = run(['runuser', '-u', 'amnesia', '--', 'curl', '--noproxy', '*', '-fsS', 'http://127.0.0.1:8080/'])
+    assert '6 * 7 = 42' in page and '<?php' not in page
+    output = run(['runuser', '-u', 'amnesia', '--', 'php53', '-r', 'echo 7 * 6;'])
+    assert output.strip() == '42'
+    # Test a new file, proving the folder is interpreted without a restart.
+    probe = Path('/var/www/gophp/probe.php')
+    try:
+        probe.write_text('<?php echo "DYNAMIC-", 21 * 2;')
+        output = run(['runuser', '-u', 'amnesia', '--', 'curl', '--noproxy', '*', '-fsS', 'http://127.0.0.1:8080/probe.php'])
+        assert output == 'DYNAMIC-42'
+    finally: probe.unlink(missing_ok=True)
+    if not no_qwen:
+        output = run(['runuser', '-u', 'amnesia', '--', 'qwen', '--threads', '2', 'What is two plus two? Answer briefly.'])
+        assert '4' in output or 'four' in output.lower()
+    run(['systemctl', 'is-active', 'qwentails-web.service', 'tor@default.service'])
+    assert Path('/run/initramfs/bin/sh').exists(), 'shutdown initramfs missing'
+    assert Path('/run/initramfs/lib/systemd/system-shutdown/tails').exists(), 'Tails shutdown hook missing'
+    for attempt in range(60):
+        if Path('/run/qwentails/onion.txt').exists(): break
+        time.sleep(1)
+    hostname = Path('/run/qwentails/onion.txt').read_text().strip()
+    assert len(hostname) == 62 and hostname.endswith('.onion')
+    ssh_onion = Path('/run/qwentails/ssh-onion.txt').read_text().strip()
+    print('QWENTAILS_ONION_IDENTITIES ' + json.dumps([hostname, ssh_onion]), flush=True)
+    run(['systemctl', 'restart', 'qwentails-onion-address.service'])
+    for attempt in range(30):
+        if Path('/run/qwentails/ssh-onion.txt').exists(): break
+        time.sleep(1)
+    assert Path('/run/qwentails/onion.txt').read_text().strip() == hostname
+    assert Path('/run/qwentails/ssh-onion.txt').read_text().strip() == ssh_onion
+    print('QWENTAILS_ONION_RESTART_IDENTITY_PASS', flush=True)
+    known.write_text(known.read_text() + ssh_onion + ' ' + ' '.join(public_key[:2]) + '\n')
+    processes = run(['ps', '-eo', 'user,args'])
+    assert '/usr/local/bin/php53 repl' in processes
+    if no_qwen:
+        check_no_qwen()
+        print('QWENTAILS_NO_QWEN_PASS ' + json.dumps({'no_process': True, 'no_model_mapping': True,
+              'manual_command_present': True, 'disk_backed_boot': True}), flush=True)
+    else:
+        assert '/usr/local/bin/qwen' in processes
+    assert '/usr/local/lib/qwentails-idle' in processes
+    if network_test:
+        # This explicit diagnostic mode connects Tor and disables the idle timer
+        # for the test. The normal boot path never bypasses Tor Connection.
+        with socket.create_connection(('127.0.0.1', 9052), timeout=10) as control:
+            stream = control.makefile('rwb', buffering=0)
+            def command(text):
+                stream.write((text + '\r\n').encode())
+                lines = []
+                while True:
+                    line = stream.readline().decode().strip()
+                    if not line: raise RuntimeError('Tor control closed')
+                    lines.append(line)
+                    if len(line) > 3 and line[3] == ' ': break
+                if not lines[-1].startswith('250 '): raise RuntimeError(lines[-1])
+                return '\n'.join(lines)
+            command('AUTHENTICATE ' + Path('/run/tor/control.authcookie').read_bytes().hex())
+            command('SETCONF DisableNetwork=0')
+            deadline = time.monotonic() + 240
+            while time.monotonic() < deadline:
+                status = command('GETINFO status/bootstrap-phase')
+                print('TOR_BOOTSTRAP ' + status, flush=True)
+                if 'PROGRESS=100' in status: break
+                time.sleep(10)
+            else: raise RuntimeError('Tor bootstrap deadline')
+        for attempt in range(3):
+            try:
+                hostname = Path('/run/qwentails/onion.txt').read_text().strip()
+                page = run(['runuser', '-u', 'amnesia', '--', 'curl', '--max-time', '90',
+                            '--socks5-hostname', '127.0.0.1:9050', '-fsS', 'http://' + hostname + '/'])
+                assert '6 * 7 = 42' in page
+                break
+            except Exception:
+                if attempt == 2: raise
+                time.sleep(10)
+        assert '0.153.4' in run(user + ['codex-clearnet', '--version'])
+        assert 'CODEX_SANDBOX_OK' in run(user + ['codex-clearnet', 'sandbox', '--permission-profile', ':read-only', '-C', str(work), '--', '/bin/echo', 'CODEX_SANDBOX_OK'])
+        tor_route = json.loads(run(user + ['codex', '--qwentails-network-check']).strip())
+        direct_route = json.loads(run(user + ['codex-clearnet', '--qwentails-network-check']).splitlines()[-1])
+        assert tor_route['IsTor'] is True and direct_route['IsTor'] is False
+        print('QWENTAILS_CODEX_ROUTES tor=true clearnet=false', flush=True)
+        # Exercise Codex's own Responses client over Tor, without an account.
+        # The PHP endpoint serves a fixed SSE fixture and is removed afterwards.
+        fixture_dir = Path('/var/www/gophp/codex-fixture')
+        fixture_dir.mkdir()
+        fixture_page = fixture_dir / 'index.php'
+        fixture_page.write_text('<?php header("Content-Type: text/event-stream"); echo file_get_contents("/usr/local/share/qwentails/codex-fixture.sse");')
+        try:
+            provider = 'model_providers.fixture={name="Fixture",base_url="http://' + hostname + '/codex-fixture/v1",env_key="QWENTAILS_TRANSPORT_TEST_KEY",wire_api="responses",request_max_retries=0,stream_max_retries=0}'
+            output = run(user + ['env', 'QWENTAILS_TRANSPORT_TEST_KEY=fixture-only-not-an-api-key',
+                'codex', 'exec', '--ephemeral', '--skip-git-repo-check', '-C', str(work), '-s', 'read-only',
+                '-m', 'transport-probe', '-c', 'model_provider="fixture"', '-c', provider,
+                'Reply exactly CODEX_TRANSPORT_OK.'])
+            assert 'CODEX_TRANSPORT_OK' in output
+            print('QWENTAILS_CODEX_MOCK_TOR_RESPONSE_PASS', flush=True)
+        finally:
+            fixture_page.unlink(missing_ok=True); fixture_dir.rmdir()
+        assert 'QWENTAILS_SSH_OK1000' in run(user + ssh +
+            ['-o', 'ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p', 'amnesia@' + ssh_onion,
+             'printf QWENTAILS_SSH_OK; id -u'])
+        print('QWENTAILS_SSH_ONION_LOGIN_PASS', flush=True)
+        if not state['persistent']:
+            custom = work / 'client'
+            run(user + ['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(custom)])
+            changed = subprocess.run(user + ['qwentails-ssh-authorize'], input=custom.with_suffix('.pub').read_bytes(),
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            assert changed.returncode == 0, changed.stdout.decode()
+            assert not Path('/run/qwentails/ssh-client-key').exists()
+            assert Path('/run/qwentails/authorized_keys').read_bytes() == custom.with_suffix('.pub').read_bytes()
+            custom_ssh = ssh.copy(); custom_ssh[2] = str(custom)
+            assert 'QWENTAILS_SSH_OK1000' in run(user + custom_ssh + ['-o', 'ProxyCommand=none', '-p', '2222', 'amnesia@127.0.0.1',
+                                                                   'printf QWENTAILS_SSH_OK; id -u'])
+            print('QWENTAILS_SSH_PUBLIC_KEY_REPLACEMENT_PASS', flush=True)
+    if blackout_test:
+        assert run(user + ['Blackout', 'status']).strip() == 'Blackout on'
+        assert run(['/usr/local/lib/qwentails-blackout-display', 'get']).strip() == '3'
+        for service, pid in service_pids.items():
+            assert pid != '0' and run(['systemctl', 'show', '-p', 'MainPID', '--value', service]).strip() == pid
+        # Use the same public key SSH path the operator uses, including Tor in
+        # network diagnostics. No local input is needed for restoration.
+        restore_ssh = custom_ssh if network_test and not state['persistent'] else ssh
+        route = ['-o', 'ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p', 'amnesia@' + ssh_onion] if network_test else ['-o', 'ProxyCommand=none', '-p', '2222', 'amnesia@127.0.0.1']
+        run(user + restore_ssh + route + ['Blackout off'])
+        assert run(['/usr/local/lib/qwentails-blackout-display', 'get']).strip() == '0'
+        assert run(user + ['Blackout', 'status']).strip() == 'Blackout off'
+        run(user + ['qwentails-timeout', '0'])
+        import fcntl, os
+        for device in Path('/dev/input').glob('event*'):
+            fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+            try: fcntl.ioctl(fd, 0x40044590, 1)
+            finally: os.close(fd)
+        print('QWENTAILS_BLACKOUT_PASS ' + json.dumps({'qwen_and_apps': True, 'service_pids_unchanged': True,
+              'ssh_restoration': True, 'tor_ssh_restoration': network_test, 'input_restored': True}), flush=True)
+    print('QWENTAILS_SELFTEST_PASS ' + json.dumps({'php': 42, 'dynamic_php': True, 'qwen': not no_qwen, 'qwen_autostart': not no_qwen,
+          'no_qwen_boot': no_qwen,
+          'onion_service_created': True, 'onion_network_reachability': network_test,
+          'shutdown_initramfs_prepared': True, 'terminal_autostart': True,
+          'go': True, 'rust': True, 'cargo_offline': True, 'screen': True, 'codex_version': '0.153.4',
+          'ssh_local_login': True, 'ssh_onion_login': network_test,
+          'codex_routing_checked': network_test, 'codex_mock_response_over_tor': network_test,
+          'persistent_keys': state['persistent'], 'storage_kind': state['storage_kind'],
+          'upstream_update_checks_disabled': True, 'ram_usb_removed': ram_test, 'blackout': blackout_test}), flush=True)
+    if network_test or ram_test:
+        subprocess.run(['systemctl', 'poweroff'], check=True)
+except Exception as error:
+    print('QWENTAILS_SELFTEST_FAIL ' + repr(error), flush=True)
+    subprocess.run(['journalctl', '-b', '--no-pager', '-n', '60',
+                    '-u', 'tor@default.service', '-u', 'qwentails-onion-address.service',
+                    '-u', 'qwentails-keys.service', '-u', 'qwentails-sshd.service',
+                    '-u', 'initramfs-shutdown.service', '-u', 'qwentails-blackout.service'], check=False)
+    subprocess.run(['systemctl', 'poweroff'], check=False)
+    raise

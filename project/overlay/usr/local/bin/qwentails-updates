@@ -1,0 +1,18 @@
+#!/usr/bin/python3
+"""Show the update policy without contacting any update server."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+policy = json.loads(Path('/etc/qwentails/updates.json').read_text())
+message = ('QwenTails automatic OS update checks are disabled.\n\n'
+           'Future update site: ' + policy['future_update_site'] + '\n'
+           'The QwenTails update service is not configured yet.\n'
+           'No update server was contacted and no update was installed.')
+if '--json' in sys.argv:
+    print(json.dumps(policy, indent=2))
+elif '--gui' in sys.argv:
+    subprocess.run(['zenity', '--info', '--title=QwenTails Updates', '--no-markup', '--text=' + message], check=False)
+else:
+    print(message)

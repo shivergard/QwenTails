@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -I
+"""Prepare private identities on an explicitly labeled disk, otherwise in RAM.
+
+Never format a device or silently replace a broken persistent identity. Root
+owns the identity directory; only public authorization data is exposed to sshd.
+"""
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import shutil
+
+R = Path('/run/qwentails')
+R.mkdir(mode=0o755, exist_ok=True)
+# The service's 0077 umask also masks mkdir's requested mode. Public addresses
+# and the user-owned login key need a traversable parent; key stores stay 0700.
+R.chmod(0o755)
+os.umask(0o077)
+subprocess.run(['udevadm', 'settle', '--timeout=10'], check=False)
+devices = subprocess.run(['blkid', '-t', 'LABEL=QWENTAILS_DATA', '-o', 'device'],
+                         text=True, stdout=subprocess.PIPE, check=False).stdout.splitlines()
+if len(devices) > 1:
+    raise RuntimeError('Multiple QWENTAILS_DATA volumes; refusing ambiguous identity')
+native = Path('/live/persistence/TailsData_unlocked')
+storage_kind = 'ram'
+if native.is_mount():
+    # Unlocking native Persistent Storage is the operator's opt-in. Prefer its
+    # encrypted store over the legacy separate ext4 identity volume.
+    directory = native / 'qwentails-keys'
+    persistent = True
+    storage_kind = 'tails-encrypted'
+elif devices:
+    dev = devices[0]
+    fs = subprocess.check_output(['blkid', '-s', 'TYPE', '-o', 'value', dev], text=True).strip()
+    if fs != 'ext4': raise RuntimeError('QWENTAILS_DATA must be ext4')
+    mount = R / 'storage'; mount.mkdir(mode=0o700, exist_ok=True)
+    if not mount.is_mount():
+        subprocess.run(['mount', '-t', 'ext4', '-o', 'rw,nodev,nosuid,noexec', dev, str(mount)], check=True)
+    directory = mount / 'qwentails-keys'
+    persistent = True
+    storage_kind = 'separate-ext4'
+else:
+    directory = R / 'ephemeral-keys'
+    persistent = False
+if directory.is_symlink(): raise RuntimeError('Identity directory cannot be a symlink')
+new_store = not directory.exists()
+directory.mkdir(mode=0o700, exist_ok=True)
+if directory.stat().st_uid != 0: raise RuntimeError('Identity directory must belong to root')
+directory.chmod(0o700)
+ephemeral = R / 'ephemeral-keys'
+if storage_kind == 'tails-encrypted' and new_store and ephemeral.is_dir():
+    # Preserve this session's addresses on first creation. Existing encrypted
+    # identities always win on later boots; RAM never overwrites disk keys.
+    for path in ephemeral.iterdir():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise RuntimeError('Invalid ephemeral identity entry')
+        shutil.copyfile(path, directory / path.name)
+for path in directory.iterdir():
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+        raise RuntimeError('Identity entries must be regular files owned by root')
+    path.chmod(0o600)
+link = R / 'keys'
+link.unlink(missing_ok=True); link.symlink_to(directory)
+def keygen(path):
+    if not path.exists():
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'QwenTails', '-f', str(path)], check=True)
+    subprocess.run(['ssh-keygen', '-y', '-f', str(path)], stdout=subprocess.DEVNULL, check=True)
+keygen(directory / 'ssh_host_ed25519_key')
+host_public = R / 'ssh-host-key.pub'
+host_public.write_bytes(subprocess.check_output(['ssh-keygen', '-y', '-f', str(directory / 'ssh_host_ed25519_key')]))
+host_public.chmod(0o644)
+authorized = directory / 'authorized_keys'
+client = directory / 'client_ed25519'
+if not authorized.exists():
+    keygen(client)
+    authorized.write_bytes(client.with_suffix('.pub').read_bytes())
+if not authorized.read_bytes().strip(): raise RuntimeError('authorized_keys is empty')
+subprocess.run(['ssh-keygen', '-l', '-f', str(authorized)], stdout=subprocess.DEVNULL, check=True)
+public = R / 'authorized_keys'; public.write_bytes(authorized.read_bytes()); public.chmod(0o644)
+export = R / 'ssh-client-key'
+export.unlink(missing_ok=True)
+if client.exists():
+    export.write_bytes(client.read_bytes()); os.chown(export, 1000, 1000); export.chmod(0o600)
+status = R / 'identity.json'
+status.write_text(json.dumps({'persistent': persistent, 'storage_kind': storage_kind, 'directory': str(directory),
+                            'client_key': str(export) if export.exists() else None}) + '\n')
+status.chmod(0o644)
+os.sync()
+print('QwenTails identities ready: ' + ('persistent disk' if persistent else 'RAM only'), flush=True)

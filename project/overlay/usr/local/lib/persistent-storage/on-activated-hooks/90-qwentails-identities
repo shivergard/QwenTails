@@ -1,0 +1,8 @@
+#!/bin/sh
+# Tails activates encrypted storage at the greeter (or after creating it).
+# Reload the SSH and onion identities only after that explicit unlock/activation.
+set -eu
+mountpoint -q /live/persistence/TailsData_unlocked
+systemctl stop qwentails-onion-address.service qwentails-sshd.service
+systemctl restart qwentails-keys.service
+systemctl start qwentails-sshd.service qwentails-onion-address.service

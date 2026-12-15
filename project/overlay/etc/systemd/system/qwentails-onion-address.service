@@ -1,0 +1,14 @@
+[Unit]
+Description=GoPHPnik and SSH onion services with boot-selected identities
+After=tor@default.service qwentails-keys.service qwentails-sshd.service
+Requires=tor@default.service qwentails-keys.service qwentails-sshd.service
+PartOf=tor@default.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/qwentails-onion-address
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=tor@default.service

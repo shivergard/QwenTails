@@ -1,0 +1,3 @@
+#!/bin/sh
+# An upstream Tails upgrade would replace this derivative's custom filesystem.
+exec /usr/local/bin/qwentails-updates --gui

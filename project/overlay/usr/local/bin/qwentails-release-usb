@@ -1,0 +1,7 @@
+#!/bin/sh
+# Keep privileged policy in a root-owned helper with no caller-supplied paths.
+if [ "$#" -ne 0 ]; then
+    echo 'Usage: qwentails-release-usb' >&2
+    exit 2
+fi
+exec sudo -n /usr/local/lib/qwentails-release-usb

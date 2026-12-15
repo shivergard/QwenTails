@@ -1,0 +1,15 @@
+[Unit]
+Description=QwenTails local input and display blackout
+After=display-manager.service qwentails-sshd.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+RuntimeDirectory=qwentails-blackout
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/lib/qwentails-blackout
+ExecStopPost=/usr/local/lib/qwentails-blackout-display on
+TimeoutStartSec=20
+TimeoutStopSec=10
+KillMode=control-group
+# Deliberately not enabled at boot; the operator starts each blackout explicitly.

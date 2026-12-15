@@ -1,0 +1,56 @@
+#!/usr/bin/python3 -I
+"""Own HTTP and SSH onions via ADD_ONION without changing Tails' torrc.
+
+Keep identity keys in the selected boot store so Tor restarts preserve addresses.
+Only public addresses reach logs. Static HiddenServiceDir broke Tails' sandbox
+on SETCONF; the control API preserves the upstream Tor configuration.
+"""
+import os
+from pathlib import Path
+import re
+import socket
+import time
+
+folder = Path('/run/qwentails')
+publics = [folder / 'onion.txt', folder / 'ssh-onion.txt']
+for path in publics: path.unlink(missing_ok=True)
+os.umask(0o077)
+try:
+    with socket.create_connection(('127.0.0.1', 9052), timeout=10) as control:
+        stream = control.makefile('rwb', buffering=0)
+        def command(text):
+            stream.write((text + '\r\n').encode())
+            lines = []
+            while True:
+                line = stream.readline().decode().strip()
+                if not line: raise RuntimeError('Tor control disconnected')
+                lines.append(line)
+                if len(line) > 3 and line[3] == ' ': break
+            # Never log potentially private command arguments from error replies.
+            if not lines[-1].startswith('250 '): raise RuntimeError('Tor rejected control command')
+            return lines
+        command('AUTHENTICATE ' + Path('/run/tor/control.authcookie').read_bytes().hex())
+        for name, port, public in [('http', '80,127.0.0.1:8080', publics[0]),
+                                   ('ssh', '22,127.0.0.1:2222', publics[1])]:
+            keyfile = folder / 'keys' / (name + '-onion.key')
+            key = keyfile.read_text().strip() if keyfile.exists() else 'NEW:ED25519-V3'
+            if key != 'NEW:ED25519-V3' and not re.fullmatch(r'ED25519-V3:[A-Za-z0-9+/]{86}==', key):
+                raise RuntimeError('Invalid stored onion key')
+            reply = command('ADD_ONION ' + key + ' Port=' + port)
+            service = next(line.split('=', 1)[1] for line in reply if line.startswith('250-ServiceID='))
+            if not re.fullmatch('[a-z2-7]{56}', service): raise RuntimeError('Invalid onion service ID')
+            if key == 'NEW:ED25519-V3':
+                secret = next(line.split('=', 1)[1] for line in reply if line.startswith('250-PrivateKey='))
+                temp = keyfile.with_suffix('.tmp')
+                temp.unlink(missing_ok=True)
+                with temp.open('x') as f: f.write(secret + '\n'); f.flush(); os.fsync(f.fileno())
+                temp.replace(keyfile)
+            temp = public.with_suffix('.tmp')
+            temp.write_text(service + '.onion\n'); temp.chmod(0o644); temp.replace(public)
+        os.sync()
+        print('QwenTails HTTP and SSH onions ready; public addresses in /run/qwentails', flush=True)
+        while True:
+            time.sleep(5)
+            command('GETINFO version')
+finally:
+    for path in publics: path.unlink(missing_ok=True)

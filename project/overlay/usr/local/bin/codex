@@ -1,0 +1,12 @@
+#!/bin/sh
+# Tails transparently routes amnesia's external TCP and DNS through Tor.
+# Codex 0.153.4's API transport speaks HTTP to a socks5h:// proxy endpoint;
+# avoid that incompatible setting and let the existing firewall route it.
+export CODEX_HOME="$HOME/.local/share/qwentails/codex-tor"
+unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy NO_PROXY no_proxy
+umask 077
+mkdir -p "$CODEX_HOME"
+if [ "${1:-}" = --qwentails-network-check ]; then
+    exec curl --fail --silent --show-error --max-time 90 https://check.torproject.org/api/ip
+fi
+exec /opt/qwentails/codex/bin/codex "$@"

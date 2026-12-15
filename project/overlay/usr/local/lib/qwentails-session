@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+test "$(id -un)" = amnesia || exit 0
+mkdir -p "$HOME/.local/state/qwentails"
+/usr/local/lib/qwentails-idle >>"$HOME/.local/state/qwentails/idle.log" 2>&1 &
+kgx --title='GoPHPnik — QwenTails' -- /usr/local/lib/qwentails-terminal &
+# Match a complete kernel token; this choice lasts for the current boot only.
+case " $(cat /proc/cmdline) " in
+    *' qwentails.no-qwen '*) ;;
+    *)
+        sleep 2
+        kgx --title='Qwen offline — QwenTails' -- /usr/local/bin/qwen &
+        ;;
+esac
+touch "/run/user/$(id -u)/qwentails-session.started"

@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""Discard local evdev input while the desktop and its applications keep running.
+
+EVIOCGRAB keeps existing readers from receiving events. Closing our descriptors
+releases them even after a crash. Display restoration also runs as ExecStopPost,
+so SIGKILL does not leave a healthy desktop blank. This is a convenience mode,
+not an authentication boundary against root, hardware resets or hotplug races.
+"""
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import select
+import socket
+import subprocess
+import time
+from gi.repository import Gio, GLib
+
+STATE = Path('/run/qwentails-blackout')
+DISPLAY = '/usr/local/lib/qwentails-blackout-display'
+GRAB = 0x40044590  # _IOW('E', 0x90, int), Linux evdev ABI.
+devices = {}
+running = True
+inhibit_fd = None
+display_process = None
+
+def stop(signum, frame):
+    global running
+    running = False
+
+def display(action):
+    return int(subprocess.check_output([DISPLAY, action], text=True, timeout=5).strip())
+
+def scan():
+    present = set(Path('/dev/input').glob('event*'))
+    for path in list(devices):
+        if path not in present:
+            os.close(devices.pop(path))
+    for path in present - devices.keys():
+        # Cover keyboards, buttons, mice, tablets and touchscreens. Avoid
+        # grabbing lid switches/sensors; logind's lid action is inhibited.
+        caps = Path('/sys/class/input') / path.name / 'device/capabilities/ev'
+        try:
+            if not int(caps.read_text().strip(), 16) & 0x0e: continue
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            fcntl.ioctl(fd, GRAB, 1)
+        except Exception:
+            os.close(fd)
+            raise
+        devices[path] = fd
+    for path, fd in list(devices.items()):
+        try:
+            # Bound work per device so a noisy device cannot starve the loop.
+            for _ in range(16):
+                if not os.read(fd, 24 * 64): break
+        except BlockingIOError:
+            pass
+        except OSError as error:
+            if error.errno != errno.ENODEV: raise
+            os.close(devices.pop(path))
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+try:
+    if display('get') == -1: raise RuntimeError('Display does not support power saving')
+    # Own logind's inhibitor FD directly. systemd-inhibit sanitizes
+    # NOTIFY_SOCKET before launching children, breaking Type=notify readiness.
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    reply, fd_list = bus.call_with_unix_fd_list_sync(
+        'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager',
+        'Inhibit', GLib.Variant('(ssss)', ('idle:sleep:handle-lid-switch', 'QwenTails',
+                                         'Blackout-running-tasks', 'block')),
+        GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 3000, None, None)
+    inhibit_fd = fd_list.get(reply.unpack()[0])
+    scan()
+    if not devices: raise RuntimeError('No local input devices found')
+    # Pause the idle shutdown before blocking the console. The service-owned
+    # runtime directory disappears on exit, including failure and forced stop.
+    (STATE / 'active').write_text('1\n')
+    display_process = subprocess.Popen([DISPLAY, 'hold'], stdout=subprocess.PIPE)
+    # Input scanning stays responsive even while the desktop is busy.
+    deadline = time.monotonic() + 12
+    while not select.select([display_process.stdout], [], [], .1)[0]:
+        scan()
+        if time.monotonic() >= deadline: raise RuntimeError('Display startup deadline exceeded')
+    if display_process.stdout.readline().strip() != b'3':
+        raise RuntimeError('Display worker failed to enter power saving')
+    (STATE / 'devices.json').write_text(json.dumps(sorted(str(p) for p in devices)))
+    notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    address = os.environ['NOTIFY_SOCKET']
+    notify.connect('\0' + address[1:] if address.startswith('@') else address)
+    notify.sendall(b'READY=1')
+    notify.close()
+    next_state = time.monotonic() + 1
+    while running:
+        scan()
+        if display_process.poll() is not None:
+            raise RuntimeError('Display worker exited; restoring console')
+        if time.monotonic() >= next_state:
+            (STATE / 'devices.json').write_text(json.dumps(sorted(str(p) for p in devices)))
+            next_state = time.monotonic() + 1
+        time.sleep(.1)
+finally:
+    if display_process is not None:
+        display_process.terminate()
+        try: display_process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            display_process.kill()
+            display_process.wait(timeout=2)
+    for fd in devices.values(): os.close(fd)
+    if inhibit_fd is not None: os.close(inhibit_fd)
+    (STATE / 'active').unlink(missing_ok=True)

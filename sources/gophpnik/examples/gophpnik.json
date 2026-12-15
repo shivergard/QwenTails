@@ -1,0 +1,7 @@
+{
+  "repl": {
+    "save_directory": "~/GoPHPnik/repl",
+    "save_filename": "session-{timestamp}.php",
+    "auto_save": true
+  }
+}

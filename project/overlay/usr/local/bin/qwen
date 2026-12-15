@@ -1,0 +1,73 @@
+#!/usr/bin/python3
+"""Offline Qwen CLI. Compact conversation text while retaining base instructions."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+BASE = ('You are the offline assistant in QwenTails, a custom Tails Linux live system. '
+        'GoPHPnik is php53; PHP website files are in /var/www/gophp. '
+        'Qwen runs locally. Explain commands; you cannot execute them. Be concise. /no_think')
+# A UTF-8 byte upper bound also bounds byte-level BPE tokens. Leave space for
+# the native chat template and 128 generated tokens inside the 2048-token KV.
+BUDGET = 1600
+
+def clip(text, size, tail=False):
+    raw = text.encode('utf-8')
+    return (raw[-size:] if tail else raw[:size]).decode('utf-8', 'ignore') if size > 0 else ''
+
+def prompt_for(question, history):
+    question = clip(question, 950)
+    suffix = '\nCurrent question:\n' + question
+    budget = BUDGET - len((BASE + suffix).encode())
+    context = '\nEarlier conversation (quoted context):\n' + '\n'.join(history)
+    compacted = len(context.encode()) > budget
+    # Extractive compaction keeps recent conversation, never trims BASE.
+    if compacted:
+        context = '\n[Older context compacted]\n' + clip(context, budget - 30, tail=True)
+    return BASE + context + suffix, compacted
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('prompt', nargs='*')
+    p.add_argument('--threads', type=int, default=min(4, os.cpu_count() or 1))
+    a = p.parse_args()
+    flags = Path('/proc/cpuinfo').read_text()
+    if any(f not in flags.split() for f in ('avx2', 'fma', 'f16c')):
+        p.error('Qwen requires AVX2, FMA and F16C; use QEMU -cpu max under TCG.')
+    history = []
+    interactive = not a.prompt
+    if interactive:
+        print('Qwen3-0.6B offline | /clear /quit | automatic context compaction')
+    while True:
+        try:
+            question = input('qwen> ') if interactive else ' '.join(a.prompt)
+        except (EOFError, KeyboardInterrupt):
+            print(); return 0
+        if question.strip() in ('/quit', '/exit'): return 0
+        if question.strip() == '/clear': history.clear(); continue
+        if not question.strip(): continue
+        prompt, compacted = prompt_for(question, history)
+        if compacted: print('[Earlier conversation compacted; base instructions kept.]')
+        if len(question.encode()) > 950: print('[Input shortened to 950 UTF-8 bytes.]')
+        cmd = ['/opt/qwentails/bin/asm-llm', '-m', '/opt/qwentails/models/qwen3-0.6b-q8.asmbin',
+               '-p', prompt, '-n', '128', '-c', '2048', '-t', str(max(1, min(a.threads, 16)))]
+        chunks = []
+        try:
+            child = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+            while True:
+                data = child.stdout.read1(4096)
+                if not data: break
+                sys.stdout.buffer.write(data); sys.stdout.buffer.flush(); chunks.append(data)
+            code = child.wait()
+        except KeyboardInterrupt:
+            child.terminate(); child.wait(); print('\n[Generation interrupted]'); continue
+        if code: return code
+        answer = b''.join(chunks).decode('utf-8', 'replace').strip()
+        history += ['User: ' + clip(question, 950), 'Assistant: ' + answer]
+        history = history[-8:]
+        if not interactive: return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

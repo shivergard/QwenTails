@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+"""Enter Tails' existing clearnet namespace, then drop privileges before Codex.
+
+The private mount namespace changes DNS for this process tree only. No global
+firewall changes, arbitrary privileged commands, or caller-selected mount paths.
+"""
+import ctypes
+import os
+from pathlib import Path
+import pwd
+import subprocess
+import sys
+
+if os.geteuid() != 0 or os.environ.get('SUDO_UID') != '1000':
+    raise SystemExit('Run codex-clearnet as the amnesia user')
+user = pwd.getpwnam('amnesia')
+libc = ctypes.CDLL(None, use_errno=True)
+def checked(result):
+    if result != 0: raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+with open('/run/netns/clearnet', 'rb') as ns:
+    checked(libc.setns(ns.fileno(), 0x40000000))  # CLONE_NEWNET
+checked(libc.unshare(0x00020000))  # CLONE_NEWNS
+env = {'PATH':'/usr/local/bin:/usr/bin:/bin', 'LANG':'C.UTF-8'}
+subprocess.run(['/usr/bin/mount', '--make-rprivate', '/'], env=env, check=True)
+resolver = Path('/etc/resolv-over-clearnet.conf')
+if not resolver.read_text().strip(): raise SystemExit('No direct network DNS configuration yet')
+subprocess.run(['/usr/bin/mount', '--bind', str(resolver), '/etc/resolv.conf'], env=env, check=True)
+env.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name, TERM='xterm-256color',
+           CODEX_HOME=user.pw_dir + '/.local/share/qwentails/codex-clearnet',
+           GOPATH=user.pw_dir + '/go', GOTOOLCHAIN='local')
+if os.environ.get('OPENAI_API_KEY'): env['OPENAI_API_KEY'] = os.environ['OPENAI_API_KEY']
+os.initgroups(user.pw_name, user.pw_gid)
+os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)
+os.setresuid(user.pw_uid, user.pw_uid, user.pw_uid)
+os.umask(0o077)
+Path(env['CODEX_HOME']).mkdir(parents=True, exist_ok=True)
+if sys.argv[1:] == ['--qwentails-network-check']:
+    os.execve('/usr/bin/curl', ['curl', '--fail', '--silent', '--show-error', '--max-time', '90',
+                              'https://check.torproject.org/api/ip'], env)
+os.execve('/opt/qwentails/codex/bin/codex', ['codex', *sys.argv[1:]], env)

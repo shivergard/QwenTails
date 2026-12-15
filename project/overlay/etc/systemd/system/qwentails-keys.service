@@ -1,0 +1,13 @@
+[Unit]
+Description=Load or create QwenTails SSH and onion identities
+After=local-fs.target systemd-udev-settle.service
+Before=qwentails-sshd.service qwentails-onion-address.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/qwentails-keys
+RemainAfterExit=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

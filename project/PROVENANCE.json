@@ -1,0 +1,53 @@
+{
+  "name": "QwenTails",
+  "base_version": "7.18",
+  "build_date": "2026-12-12",
+  "base_iso": {
+    "url": "https://download.tails.net/tails/stable/tails-amd64-7.18/tails-amd64-7.18.iso",
+    "bytes": 1894356992,
+    "sha256": "b356e8c630a01e14b58b018cda46c01f5c8e55cb8786830090826be94ee6ae96",
+    "source": "Byte-for-byte recovery of previously verified ISO from MultiQwenOS; verified again before remastering"
+  },
+  "model": {
+    "name": "Qwen/Qwen3-0.6B",
+    "format": "ASML v2 Q8, FP16 scales",
+    "bytes": 643469504,
+    "sha256": "14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796",
+    "source": "Existing verified offline model from fable-os-build-tools/qwen-test"
+  },
+  "gophpnik": {
+    "source": "/home/ubuntu/tmp/php5.3",
+    "version": "0.15.0 source snapshot",
+    "go_toolchain": "go1.27.4 linux/amd64",
+    "cgo": false,
+    "vendor": true
+  },
+  "defaults": {
+    "idle_shutdown_seconds": 180,
+    "site_root": "/var/www/gophp",
+    "http_listen": "127.0.0.1:8080",
+    "onion_virtual_port": 80,
+    "onion_identity": "HTTP/SSH identities in unlocked native encrypted storage, legacy identity disk, or RAM",
+    "terminal_start": "after Start Tails in normal greeter",
+    "ssh": "Public-key only; localhost:2222 exposed on separate onion port 22; amnesia login",
+    "persistence": "Native LUKS2/Argon2id Persistent Storage on GPT USB image; encrypted identity keys when unlocked; legacy ext4 QWENTAILS_DATA fallback; RAM otherwise",
+    "codex": "Tor by default; codex-clearnet uses existing Tails network namespace; separate authentication homes",
+    "updates": {
+      "automatic_checks": false,
+      "automatic_installation": false,
+      "future_site": "https://qwntails.dosje.in",
+      "status": "not-configured"
+    },
+    "blackout": "Off at boot; Blackout disables local input/display, pauses idle shutdown and inhibits sleep; Blackout off restores over SSH",
+    "qwen": "Terminal autostart enabled by default; optional qwentails.no-qwen boot skips it; weights load only on a submitted prompt"
+  },
+  "toolchains": {
+    "go": "go1.27.4 linux/amd64",
+    "rust": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "codex": "codex-cli 0.153.4; copied exact standalone musl package installed in this workspace; credentials excluded"
+  },
+  "revision": 6,
+  "utilities": {
+    "screen": "GNU Screen 4.9.1-3 (Debian trixie amd64)"
+  }
+}

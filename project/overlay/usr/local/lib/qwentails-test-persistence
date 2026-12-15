@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+"""Exercise native storage only on an explicitly identified disposable QEMU disk.
+
+No desktop entry invokes this. The serial selftest requires a QEMU fw_cfg phase,
+the test USB serial and an exact test disk size before allowing Create/Unlock.
+"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+subprocess.run(['modprobe', 'qemu_fw_cfg'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+flag = Path('/sys/firmware/qemu_fw_cfg/by_name/opt/qwentails/persistence-test/raw')
+if not flag.exists(): sys.exit(0)
+phase = flag.read_bytes().rstrip(b'\0').decode()
+assert phase in ('create', 'unlock')
+device = subprocess.check_output(['/usr/local/lib/tails-get-boot-device'], text=True).strip()
+serial = subprocess.check_output(['lsblk', '-dn', '-o', 'SERIAL', device], text=True).strip()
+assert serial == 'QWENTAILS_TEST_ONLY', 'Refusing a non-test disk'
+assert int(subprocess.check_output(['blockdev', '--getsize64', device])) == 16 * 1024 ** 3
+
+from gi.repository import Gio, GLib
+name = 'org.boum.tails.PersistentStorage'
+proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, None,
+                                     name, '/org/boum/tails/PersistentStorage', name, None)
+assert proxy.get_cached_property('BootDeviceIsSupported').unpack()
+def call(method, args=None):
+    proxy.call_sync(method, args, Gio.DBusCallFlags.NONE, 300000, None)
+
+passphrase = 'QwenTails disposable VM fixture only'
+if phase == 'create':
+    assert not proxy.get_cached_property('IsCreated').unpack()
+    call('Create', GLib.Variant('(s)', (passphrase,)))
+else:
+    assert proxy.get_cached_property('IsCreated').unpack()
+    try:
+        call('Unlock', GLib.Variant('(s)', ('wrong-test-passphrase',)))
+    except GLib.Error:
+        print('QWENTAILS_NATIVE_WRONG_PASSPHRASE_REJECTED', flush=True)
+    else: raise AssertionError('Incorrect passphrase was accepted')
+    call('Unlock', GLib.Variant('(s)', (passphrase,)))
+    call('Activate')
+
+state = json.loads(Path('/run/qwentails/identity.json').read_text())
+assert state['storage_kind'] == 'tails-encrypted' and state['persistent']
+marker = Path('/home/amnesia/Persistent/qwentails-reboot-test.txt')
+expected = 'QwenTails encrypted persistence survives reboot.\n'
+if phase == 'create':
+    subprocess.run(['runuser', '-u', 'amnesia', '--', 'python3', '-c',
+                    'from pathlib import Path; Path("/home/amnesia/Persistent/qwentails-reboot-test.txt").write_text(' + repr(expected) + ')'], check=True)
+else:
+    assert marker.read_text() == expected
+partition = subprocess.check_output(['lsblk', '-rn', '-o', 'PATH,PARTLABEL', device], text=True)
+encrypted = [line.split()[0] for line in partition.splitlines() if line.endswith(' TailsData')]
+assert len(encrypted) == 1
+assert subprocess.check_output(['blkid', '-s', 'TYPE', '-o', 'value', encrypted[0]], text=True).strip() == 'crypto_LUKS'
+metadata = json.loads(subprocess.check_output(['cryptsetup', 'luksDump', '--dump-json-metadata', encrypted[0]], text=True))
+assert any(k['kdf']['type'] == 'argon2id' for k in metadata['keyslots'].values())
+subprocess.run(['sync'], check=True)
+print('QWENTAILS_NATIVE_PERSISTENCE_PASS ' + json.dumps({'phase': phase, 'encrypted': True, 'argon2id': True,
+      'persistent_folder': True, 'persistent_identities': True, 'boot_device_supported': True}), flush=True)

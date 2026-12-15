@@ -1,0 +1,16 @@
+[Unit]
+Description=Opt-in QwenTails VM diagnostics on serial
+ConditionKernelCommandLine=qwentails.selftest
+After=qwentails-web.service display-manager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/qwentails-selftest
+# A direct tty fd is revoked when agetty initializes COM1, making Python exit
+# with status 120 on its next flush. Journald owns the console forwarding fd.
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target

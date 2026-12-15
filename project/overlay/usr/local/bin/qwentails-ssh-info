@@ -1,0 +1,10 @@
+#!/bin/sh
+cat /run/qwentails/identity.json
+printf 'SSH onion: '
+cat /run/qwentails/ssh-onion.txt
+printf 'User: amnesia; onion port: 22\n'
+ssh-keygen -lf /run/qwentails/ssh-host-key.pub
+if test -f /run/qwentails/ssh-client-key; then
+    printf 'Private login key for local copying: /run/qwentails/ssh-client-key\n'
+fi
+printf 'Supply your own key: qwentails-ssh-authorize < client.pub\n'

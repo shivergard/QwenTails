@@ -1,0 +1,6 @@
+#!/bin/sh
+cd /var/www/gophp || exit 1
+printf '\nQwenTails: GoPHPnik terminal\nPHP folder: /var/www/gophp\nLocal website: http://127.0.0.1:8080\nOnion address: /run/qwentails/onion.txt (after Tor starts)\n\nPower off after 3 minutes without keyboard/mouse activity.\nIn another terminal: qwentails-timeout 0 disables it; 180 restores it.\nRun qwen in a shell for offline chat. Close this REPL with :quit.\n\n'
+/usr/local/bin/php53 repl
+printf '\nDevelopment tools: go, cargo, rustc, codex (Tor), codex-clearnet.\nSSH details: qwentails-ssh-info\n'
+exec /bin/bash

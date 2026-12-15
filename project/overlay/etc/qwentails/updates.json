@@ -1,0 +1,7 @@
+{
+  "automatic_checks": false,
+  "automatic_installation": false,
+  "upstream_tails_upgrades": false,
+  "future_update_site": "https://qwntails.dosje.in",
+  "status": "not-configured"
+}

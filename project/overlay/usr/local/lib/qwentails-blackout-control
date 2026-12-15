@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+"""Fixed root entry points for the local console blackout service."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+os.environ.clear()
+os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
+if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('on', 'off', 'status'):
+    sys.exit('Usage: Blackout [on|off|status]')
+action = sys.argv[1]
+unit = 'qwentails-blackout.service'
+if action == 'status':
+    print('Blackout ' + ('on' if Path('/run/qwentails-blackout/active').exists() else 'off'))
+elif action == 'on':
+    subprocess.run(['systemctl', 'is-active', '--quiet', 'qwentails-sshd.service'], check=True)
+    print('Restoration: run Blackout off over SSH. Local input will be disabled.', flush=True)
+    result = subprocess.run(['systemctl', 'start', unit])
+    if result.returncode:
+        subprocess.run(['journalctl', '--no-pager', '-n', '20', '-u', unit])
+        sys.exit('Blackout could not start; input has been released. See the service error above.')
+    print('Blackout on; idle shutdown paused. Tasks and network services remain running.')
+else:
+    subprocess.run(['systemctl', 'stop', unit], check=True)
+    print('Blackout off; local input and displays restored. Idle timeout starts afresh.')

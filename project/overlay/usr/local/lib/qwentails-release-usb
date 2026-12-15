@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+"""Confirm that boot-time toram has released the USB; never force an unmount."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+def fail(message):
+    raise RuntimeError(message)
+
+def fstype(path):
+    return subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(path)], text=True).strip()
+
+def unescape(value):
+    # mountinfo and sysfs escape whitespace and backslashes as octal sequences.
+    import re
+    return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), value)
+
+try:
+    if len(sys.argv) != 1: fail('This command takes no arguments.')
+    if 'toram' not in Path('/proc/cmdline').read_text().split():
+        fail('Restart and select "QwenTails in RAM (release boot USB)" first. Keep the USB connected in normal mode.')
+    # Tails relocates live-boot's mounts under /lib/live/mount (usr-merged),
+    # unlike Debian live-tools' generic /run/live/medium convention.
+    medium = Path('/lib/live/mount/medium')
+    if not medium.is_dir() or fstype(medium) != 'tmpfs':
+        fail('The live system was not fully copied to RAM. Keep the USB connected.')
+    # Merely disabling the watchdog would leave demand-paged system files on
+    # the stick. Require every mounted block filesystem to have RAM backing.
+    # Reject other mounted disks as well: no guessed USB name or UUID can make
+    # us approve removal of an unlocked persistent volume or a bind mount.
+    checked = set()
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        fields = line.split()
+        device = Path('/sys/dev/block') / fields[2]
+        if not device.exists() or fields[2] in checked: continue
+        checked.add(fields[2])
+        backing = device / 'loop/backing_file'
+        if not backing.exists():
+            fail('A disk filesystem is still mounted at ' + unescape(fields[4]) + '. Unmount it or restart without unlocking Persistent Storage.')
+        path = Path(unescape(backing.read_text().strip()))
+        if not path.is_file() or fstype(path) != 'tmpfs':
+            fail('A mounted loop device still depends on storage: ' + str(path))
+    for line in Path('/proc/swaps').read_text().splitlines()[1:]:
+        swap = Path(unescape(line.split()[0]))
+        stat = swap.stat()
+        device = (Path('/sys/dev/block') / f'{os.major(stat.st_rdev)}:{os.minor(stat.st_rdev)}').resolve()
+        # Stock Tails uses zram: compressed RAM swap needs no boot USB.
+        # File-backed and all other block-device swap remain disallowed.
+        if not device.name.startswith('zram') or device.parent != Path('/sys/devices/virtual/block'):
+            fail('Disk-backed swap is active. Keep the USB connected until it is disabled.')
+    if list(Path('/sys/class/block').glob('dm-*')):
+        fail('An encrypted or mapped disk is still open. Lock it before releasing the USB.')
+    watchdog = subprocess.check_output(['systemctl', 'show', '-p', 'ActiveState', '--value',
+                                       'tails-shutdown-on-media-removal.service'], text=True).strip()
+    if watchdog != 'inactive': fail('USB-removal shutdown protection is still active; keep the USB connected.')
+    if not Path('/run/initramfs/bin/sh').exists():
+        fail('Shutdown preparation is not finished. Wait and run this command again.')
+    os.sync()
+    print('Safe to unplug the boot USB. QwenTails and Qwen are running from RAM.')
+    print('The idle shutdown timer still applies. Use qwentails-timeout 0 for long sessions.')
+except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+    print('USB not released: ' + str(error), file=sys.stderr)
+    sys.exit(1)

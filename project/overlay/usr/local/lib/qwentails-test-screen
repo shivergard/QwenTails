@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+"""Check real Screen detach/reattach as the live desktop user, without a network."""
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import subprocess
+import tempfile
+import time
+
+assert os.geteuid() != 0, 'Screen must work without root privileges'
+env = dict(os.environ, TERM='xterm')
+session = 'qwentails-check-' + str(os.getpid())
+def screen(*args, check=True):
+    return subprocess.run(['screen', *args], env=env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          timeout=10, check=check)
+
+version = screen('--version').stdout.strip()
+child = None
+terminal = None
+try:
+    with tempfile.TemporaryDirectory(prefix='qwentails-screen-') as directory:
+        marker = Path(directory) / 'detached'
+        screen('-dmS', session, '/bin/sh')
+        # A detached shell must execute commands before a terminal attaches.
+        screen('-S', session, '-X', 'stuff', 'printf SCREEN_DETACHED_OK > ' + str(marker) + '\n')
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline: time.sleep(.1)
+        assert marker.read_text() == 'SCREEN_DETACHED_OK'
+        child, terminal = pty.fork()
+        if child == 0:
+            os.execvpe('screen', ['screen', '-r', session], env)
+        # Split the output marker so terminal echo of the command cannot make
+        # this assertion pass without the shell actually executing printf.
+        os.write(terminal, b"printf 'SCREEN_REATTACH_%s\\n' OK\n")
+        output = b''
+        deadline = time.monotonic() + 10
+        while b'SCREEN_REATTACH_OK' not in output and time.monotonic() < deadline:
+            if select.select([terminal], [], [], .2)[0]: output += os.read(terminal, 65536)
+        assert b'SCREEN_REATTACH_OK' in output, 'Reattached shell did not respond'
+        os.write(terminal, b'\x01d')  # The ordinary Ctrl-A, D detach shortcut.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            done, status = os.waitpid(child, os.WNOHANG)
+            if done:
+                child = None
+                assert os.waitstatus_to_exitcode(status) == 0
+                break
+            time.sleep(.1)
+        else: raise RuntimeError('Screen did not detach')
+        screen('-S', session, '-Q', 'windows')
+finally:
+    if child:
+        os.kill(child, signal.SIGTERM)
+        os.waitpid(child, 0)
+    if terminal is not None: os.close(terminal)
+    screen('-S', session, '-X', 'quit', check=False)
+print('QWENTAILS_SCREEN_PASS ' + json.dumps({'version': version, 'unprivileged': True,
+      'detached_command': True, 'reattach': True, 'keyboard_detach': True}), flush=True)

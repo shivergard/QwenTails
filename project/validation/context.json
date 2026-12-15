@@ -1,0 +1,6 @@
+{
+  "passed": true,
+  "unicode_context_cases": 250,
+  "base_instructions_preserved": true,
+  "prompt_byte_bound": 1600
+}

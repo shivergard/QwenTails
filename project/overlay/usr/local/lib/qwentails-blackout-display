@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+"""Use the logged-in amnesia desktop's display power API, also from SSH."""
+import os
+import pwd
+import sys
+import time
+from gi.repository import Gio, GLib
+
+if len(sys.argv) != 2 or sys.argv[1] not in ('get', 'on', 'off', 'hold'):
+    sys.exit('Expected get, on, off or hold')
+user = pwd.getpwnam('amnesia')
+if os.geteuid() == 0:
+    os.initgroups(user.pw_name, user.pw_gid)
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+if os.geteuid() != user.pw_uid:
+    sys.exit('The amnesia desktop is required')
+bus = Gio.DBusConnection.new_for_address_sync(
+    f'unix:path=/run/user/{user.pw_uid}/bus',
+    Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+    None, None)
+args = ('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+        'org.freedesktop.DBus.Properties')
+interface = 'org.gnome.Mutter.DisplayConfig'
+def get():
+    return bus.call_sync(*args, 'Get', GLib.Variant('(ss)', (interface, 'PowerSaveMode')),
+                         None, Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+def set_mode(target):
+    mode = get()
+    if mode == -1: sys.exit('Display power control is unsupported; Blackout refused')
+    bus.call_sync(*args, 'Set', GLib.Variant('(ssv)', (interface, 'PowerSaveMode', GLib.Variant('i', target))),
+                  None, Gio.DBusCallFlags.NONE, 3000, None)
+    mode = get()
+    if mode != target: sys.exit('Desktop did not accept the requested display power state')
+    return mode
+
+mode = get() if sys.argv[1] == 'get' else set_mode(0 if sys.argv[1] == 'on' else 3)
+print(mode, flush=True)
+if sys.argv[1] == 'hold':
+    # Keep one connection in a separate worker. A slow compositor must not
+    # delay hotplug input grabs, and RAM pressure must not force a new Python
+    # interpreter into memory every second. Retry short D-Bus stalls before
+    # reporting a persistent desktop failure to the parent.
+    failures = 0
+    while True:
+        time.sleep(1)
+        try:
+            if get() != 3: set_mode(3)
+            failures = 0
+        except GLib.Error as error:
+            failures += 1
+            if failures >= 3: raise
+            print(f'Display busy; retrying ({failures}/3): {error}', file=sys.stderr, flush=True)
